@@ -1,3 +1,41 @@
+rust-openssl (0.10.82-1) unstable; urgency=medium
+
+  * Team upload.
+  * Package openssl 0.10.82 from crates.io using debcargo 2.8.4
+
+ -- Simon Quigley <tsimonq2@debian.org>  Sun, 15 Nov 2026 16:36:17 -0600
+
+rust-openssl (0.10.81-1) unstable; urgency=medium
+
+  * Team upload.
+  * Package openssl 0.10.81 from crates.io using debcargo 2.8.4
+
+ -- Simon Quigley <tsimonq2@debian.org>  Mon, 10 Aug 2026 07:55:25 -0500
+
+rust-openssl (0.10.79-1) unstable; urgency=medium
+
+  * Team upload.
+  * Package openssl 0.10.79 from crates.io using debcargo 2.8.2
+    + New upstream fixes CVE-2026-42327 and CVE-2026-44662 (Closes: #1136787, #1136788)
+
+ -- Peter Michael Green <plugwash@debian.org>  Sat, 16 May 2026 14:31:41 +0000
+
+rust-openssl (0.10.78-1) unstable; urgency=medium
+
+  * Team upload.
+  * Package openssl 0.10.78 from crates.io using debcargo 2.8.2 (Closes: #1132529)
+    + New upstream fixes CVE-2026-41676 CVE-2026-41677 CVE-2026-41678 CVE-2026-41681 CVE-2026-41898 (Closes: #1134881)
+  * Update disable-aws-lc.patch for new upstream.
+
+ -- Peter Michael Green <plugwash@debian.org>  Sat, 25 Apr 2026 13:05:53 +0000
+
+rust-openssl (0.10.73-1) unstable; urgency=medium
+
+  * Team upload.
+  * Package openssl 0.10.73 from crates.io using debcargo 2.7.10
+
+ -- Christopher Hoskin <mans0954@debian.org>  Wed, 27 Aug 2025 04:47:36 +0100
+
 rust-openssl (0.10.72-1) unstable; urgency=medium
 
   * Team upload.

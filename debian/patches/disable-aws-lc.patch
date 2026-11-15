@@ -2,11 +2,8 @@ Index: openssl/Cargo.toml
 ===================================================================
 --- openssl.orig/Cargo.toml
 +++ openssl/Cargo.toml
-@@ -37,7 +37,6 @@ license = "Apache-2.0"
- repository = "https://github.com/sfackler/rust-openssl"
- 
+@@ -39,4 +39,2 @@
  [features]
 -aws-lc = ["ffi/aws-lc"]
+-aws-lc-fips = ["ffi/aws-lc-fips"]
  bindgen = ["ffi/bindgen"]
- default = []
- v101 = []
