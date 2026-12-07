@@ -1,7 +1,12 @@
 disable-vendor.patch
 disable-bssl.patch
 disable-aws-lc.patch
-pexip-ossl300-non-deprecated.patch
-pexip-md.patch
-pexip-provider.patch
-pexip-copy-cipher.patch
+
+pexip-0001-serialisation-tests.patch
+pexip-0002-pkey-from-params.patch
+pexip-0003-enc-dec.patch
+pexip-0004-evp-mac.patch
+pexip-0005-ossl3-non-deprecated.patch
+pexip-0006-md-fetch-name.patch
+pexip-0007-more-provider-methods.patch
+pexip-0008-cipher-copy.patch

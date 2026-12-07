@@ -1,0 +1,531 @@
+Add ability to create PKey from parameters
+https://github.com/rust-openssl/rust-openssl/pull/2439
+diff --git a/src/ossl_param.rs b/src/ossl_param.rs
+index f6b5c8d6..6183eb72 100644
+--- a/src/ossl_param.rs
++++ b/src/ossl_param.rs
+@@ -13,10 +13,11 @@
+ //! Note, that this module is available only in OpenSSL 3.* and
+ //! only internally for this crate.
+ 
++use crate::bn::{BigNum, BigNumRef};
+ use crate::error::ErrorStack;
+ use crate::util;
+ use crate::{cvt, cvt_p};
+-use foreign_types::ForeignType;
++use foreign_types::{ForeignType, ForeignTypeRef};
+ use libc::{c_char, c_int, c_uint, c_void};
+ use openssl_macros::corresponds;
+ use std::ffi::CStr;
+@@ -39,6 +40,17 @@ foreign_type_and_impl_send_sync! {
+ }
+ 
+ impl OsslParamArray {
++    /// Locate a parameter by the given key (returning a const reference).
++    #[corresponds(OSSL_PARAM_locate_const)]
++    fn locate_const(&self, key: &CStr) -> Option<*const ffi::OSSL_PARAM> {
++        let param = unsafe { ffi::OSSL_PARAM_locate_const(self.as_ptr(), key.as_ptr()) };
++        if param.is_null() {
++            None
++        } else {
++            Some(param)
++        }
++    }
++
+     /// Locates the individual `OSSL_PARAM` element representing an
+     /// octet string identified by the key in the `OsslParamArray`
+     /// array and returns a reference to it.
+@@ -47,8 +59,8 @@ impl OsslParamArray {
+     #[corresponds(OSSL_PARAM_get_octet_string)]
+     #[allow(dead_code)] // TODO: remove when when used by ML-DSA / ML-KEM
+     pub(crate) fn locate_octet_string<'a>(&'a self, key: &CStr) -> Result<&'a [u8], ErrorStack> {
++        let param = self.locate_const(key).ok_or_else(ErrorStack::get)?;
+         unsafe {
+-            let param = cvt_p(ffi::OSSL_PARAM_locate(self.as_ptr(), key.as_ptr()))?;
+             let mut val: *const c_void = ptr::null_mut();
+             let mut val_len: usize = 0;
+             cvt(ffi::OSSL_PARAM_get_octet_string_ptr(
+@@ -59,6 +71,34 @@ impl OsslParamArray {
+             Ok(util::from_raw_parts(val as *const u8, val_len))
+         }
+     }
++
++    /// Locates the individual `OSSL_PARAM` element representing a BigNum identified by the key in
++    /// the `OsslParamArray` array and returns a reference to it.
++    ///
++    /// Combines OSSL_PARAM_locate and OSSL_PARAM_get_BN.
++    #[corresponds(OSSL_PARAM_get_BN)]
++    #[allow(dead_code)]
++    fn locate_bn(&self, key: &CStr) -> Result<BigNum, ErrorStack> {
++        let param = self.locate_const(key).ok_or_else(ErrorStack::get)?;
++        let mut bn_ptr = ptr::null_mut();
++        cvt(unsafe { ffi::OSSL_PARAM_get_BN(param, &mut bn_ptr) })?;
++        Ok(unsafe { BigNum::from_ptr(bn_ptr) })
++    }
++}
++
++impl OsslParamArrayRef {
++    /// Merges two `ParamsRef` objects into a new `Params` object.
++    #[corresponds(OSSL_PARAM_merge)]
++    #[allow(dead_code)]
++    pub fn merge(&self, other: &OsslParamArrayRef) -> Result<OsslParamArray, ErrorStack> {
++        // merge combines the two lists by borrowing the params from the input lists
++        let merge_ptr = cvt_p(unsafe { ffi::OSSL_PARAM_merge(self.as_ptr(), other.as_ptr()) })?;
++        // because the merge doesn't copy data, we need to dupe the result so we own everything
++        let result = unsafe { ffi::OSSL_PARAM_dup(merge_ptr) };
++        // then free the merge result to drop borrowed the references to the original lists
++        unsafe { ffi::OSSL_PARAM_free(merge_ptr) };
++        cvt_p(result).map(|p| unsafe { OsslParamArray::from_ptr(p) })
++    }
+ }
+ 
+ foreign_type_and_impl_send_sync! {
+@@ -170,6 +210,14 @@ impl<'a> OsslParamBuilder<'a> {
+         }
+     }
+ 
++    /// Adds a `BigNum` to `OsslParamBuilder`.
++    #[corresponds(OSSL_PARAM_BLD_push_BN)]
++    #[allow(dead_code)] // TODO: remove when when used by EVP_KEY.from_data
++    pub(crate) fn add_bn(&mut self, key: &'a CStr, bn: &'a BigNumRef) -> Result<(), ErrorStack> {
++        cvt(unsafe { ffi::OSSL_PARAM_BLD_push_BN(self.as_ptr(), key.as_ptr(), bn.as_ptr()) })
++            .map(|_| ())
++    }
++
+     /// Returns a raw pointer to the underlying `OSSL_PARAM_BLD` structure.
+     pub(crate) unsafe fn as_ptr(&mut self) -> *mut ffi::OSSL_PARAM_BLD {
+         self.builder.as_ptr()
+@@ -179,6 +227,7 @@ impl<'a> OsslParamBuilder<'a> {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::bn::BigNum;
+     #[test]
+     fn test_builder_locate_octet_string() {
+         let mut builder = OsslParamBuilder::new().unwrap();
+@@ -188,4 +237,115 @@ mod tests {
+         assert!(params.locate_octet_string(c"invalid").is_err());
+         assert_eq!(params.locate_octet_string(c"key1").unwrap(), b"value1");
+     }
++
++    fn assert_param(params: &OsslParamArray, key: &CStr, is_null: bool) {
++        match params.locate_const(key) {
++            Some(_) => assert!(!is_null, "Unexpectedly found param: {key:?}"),
++            None => assert!(is_null, "Failed to find param: {key:?}"),
++        }
++    }
++
++    fn assert_bn_equal(params: &OsslParamArray, key: &CStr, expected: &BigNum) {
++        let bn = params.locate_bn(key).unwrap();
++        assert_eq!(bn, *expected);
++    }
++
++    #[test]
++    fn test_param_builder_uint() {
++        let mut builder = OsslParamBuilder::new().unwrap();
++        builder.add_uint(c"nonce", 42).unwrap();
++        let params = builder.to_param().unwrap();
++
++        assert_param(&params, c"nonce", false);
++        assert_param(&params, c"group", true);
++    }
++
++    #[test]
++    fn test_param_builder_bignum() {
++        let n = BigNum::from_u32(0xbc747fc5).unwrap();
++        let e = BigNum::from_u32(0x10001).unwrap();
++        let d = BigNum::from_u32(0x7b133399).unwrap();
++
++        let mut builder = OsslParamBuilder::new().unwrap();
++        builder.add_bn(c"n", &n).unwrap();
++        builder.add_bn(c"e", &e).unwrap();
++        builder.add_bn(c"d", &d).unwrap();
++        let params = builder.to_param().unwrap();
++
++        for (param, expected) in [(c"n", n), (c"e", e), (c"d", d)] {
++            assert_bn_equal(&params, param, &expected);
++        }
++
++        assert_param(&params, c"group", true);
++    }
++
++    #[test]
++    fn test_param_builder_string() {
++        let mut builder = OsslParamBuilder::new().unwrap();
++        builder.add_utf8_string(c"group", b"prime256v1").unwrap();
++        let params = builder.to_param().unwrap();
++
++        assert_param(&params, c"group", false);
++        assert_param(&params, c"n", true);
++    }
++
++    #[test]
++    fn test_param_builder_octet_string() {
++        let mut builder = OsslParamBuilder::new().unwrap();
++        builder.add_octet_string(c"pubkey", b"foobar").unwrap();
++        let params = builder.to_param().unwrap();
++
++        assert_param(&params, c"pubkey", false);
++        assert_param(&params, c"group", true);
++    }
++
++    #[test]
++    fn test_merge() {
++        let (n, e, d) = (0xbc747fc5, 0x10001, 0x7b133399);
++        let mut merged_params: OsslParamArray;
++
++        // Create a param array with just n in a scoped block so that bn_n, and the builder are dropped
++        {
++            let bn_n = BigNum::from_u32(n).unwrap();
++            let mut builder = OsslParamBuilder::new().unwrap();
++            builder.add_bn(c"n", &bn_n).unwrap();
++            merged_params = builder.to_param().unwrap();
++        }
++
++        // We should still be able to pull back n and get the correct value, but not e or d (yet)
++        let bn_n = BigNum::from_u32(n).unwrap();
++        assert_bn_equal(&merged_params, c"n", &bn_n);
++        assert_param(&merged_params, c"e", true);
++        assert_param(&merged_params, c"d", true);
++
++        // Create a new param array with just e and merge it in
++        {
++            let bn_e = BigNum::from_u32(e).unwrap();
++            let mut builder = OsslParamBuilder::new().unwrap();
++            builder.add_bn(c"e", &bn_e).unwrap();
++            let params = builder.to_param().unwrap();
++            merged_params = merged_params.merge(&params).unwrap();
++        }
++
++        // We should still be able to pull back n & e and get the correct value, but not d (yet)
++        let bn_e = BigNum::from_u32(e).unwrap();
++        assert_bn_equal(&merged_params, c"n", &bn_n);
++        assert_bn_equal(&merged_params, c"e", &bn_e);
++        assert_param(&merged_params, c"d", true);
++
++        // Again, create a new param array with just d and merge it in
++        {
++            let bn_d = BigNum::from_u32(d).unwrap();
++            let mut builder = OsslParamBuilder::new().unwrap();
++            builder.add_bn(c"d", &bn_d).unwrap();
++            let params = builder.to_param().unwrap();
++            merged_params = merged_params.merge(&params).unwrap();
++        }
++
++        // We should be able to pull all of n, e & d out and get the correct values
++        let bn_d = BigNum::from_u32(d).unwrap();
++        assert_bn_equal(&merged_params, c"n", &bn_n);
++        assert_bn_equal(&merged_params, c"e", &bn_e);
++        assert_bn_equal(&merged_params, c"d", &bn_d);
++    }
+ }
+diff --git a/src/pkey.rs b/src/pkey.rs
+index aca8ff08..62473db0 100644
+--- a/src/pkey.rs
++++ b/src/pkey.rs
+@@ -49,8 +49,12 @@ use crate::ec::EcKey;
+ use crate::error::ErrorStack;
+ #[cfg(ossl300)]
+ use crate::lib_ctx::LibCtxRef;
++#[cfg(ossl300)]
++use crate::ossl_param::OsslParamArray;
+ #[cfg(any(ossl110, boringssl, libressl370, awslc))]
+ use crate::pkey_ctx::PkeyCtx;
++#[cfg(ossl300)]
++use crate::pkey_ctx::Selection;
+ use crate::rsa::Rsa;
+ use crate::symm::Cipher;
+ use crate::util::{invoke_passwd_cb, CallbackState};
+@@ -260,6 +264,18 @@ impl<T> PKeyRef<T> {
+     pub fn size(&self) -> usize {
+         unsafe { ffi::EVP_PKEY_size(self.as_ptr()) as usize }
+     }
++
++    /// Converts the `PKey` to an `OsslParamArray`.
++    ///
++    /// Use `selection` to control what parameters are included.
++    #[corresponds(EVP_PKEY_todata)]
++    #[cfg(ossl300)]
++    #[allow(dead_code)] // TODO: remove when used by non-deprecated key wrappers
++    pub(crate) fn to_data(&self, selection: Selection) -> Result<OsslParamArray, ErrorStack> {
++        let mut params = ptr::null_mut();
++        cvt(unsafe { ffi::EVP_PKEY_todata(self.as_ptr(), selection.into(), &mut params) })?;
++        Ok(unsafe { OsslParamArray::from_ptr(params) })
++    }
+ }
+ 
+ impl<T> PKeyRef<T>
+@@ -915,25 +931,16 @@ impl PKey<Private> {
+         let mut builder = crate::ossl_param::OsslParamBuilder::new()?;
+         builder.add_octet_string(c"seed", seed)?;
+         let params = builder.to_param()?;
+-        unsafe {
++        let mut ctx = unsafe {
+             ffi::init();
+-            let pkey_ctx = cvt_p(ffi::EVP_PKEY_CTX_new_from_name(
++            PkeyCtx::<Private>::from_ptr(cvt_p(ffi::EVP_PKEY_CTX_new_from_name(
+                 ctx.map_or(ptr::null_mut(), ForeignTypeRef::as_ptr),
+                 key_type.as_cstr().as_ptr(),
+                 properties.map_or(ptr::null(), |s| s.as_ptr()),
+-            ))?;
+-            // Take ownership immediately so the context is freed on early return.
+-            let pkey_ctx = PkeyCtx::<Private>::from_ptr(pkey_ctx);
+-            cvt(ffi::EVP_PKEY_fromdata_init(pkey_ctx.as_ptr()))?;
+-            let mut pkey: *mut ffi::EVP_PKEY = ptr::null_mut();
+-            cvt(ffi::EVP_PKEY_fromdata(
+-                pkey_ctx.as_ptr(),
+-                &mut pkey,
+-                ffi::EVP_PKEY_KEYPAIR,
+-                params.as_ptr(),
+-            ))?;
+-            Ok(PKey::from_ptr(pkey))
+-        }
++            ))?)
++        };
++        ctx.fromdata_init()?;
++        ctx.fromdata(&params, Selection::Keypair)
+     }
+ }
+ 
+@@ -1090,8 +1097,12 @@ mod tests {
+     use crate::dh::Dh;
+     use crate::dsa::Dsa;
+     use crate::ec::EcKey;
++    #[cfg(ossl300)]
++    use crate::encrypt::{Decrypter, Encrypter};
+     use crate::error::Error;
+     use crate::nid::Nid;
++    #[cfg(ossl300)]
++    use crate::pkey_ctx::pkey_from_params;
+     use crate::rsa::Rsa;
+     use crate::symm::Cipher;
+ 
+@@ -1562,4 +1573,27 @@ mod tests {
+         assert!(!pkey1.public_eq(&pkey2));
+         assert!(Error::get().is_none());
+     }
++
++    #[cfg(ossl300)]
++    #[test]
++    fn test_todata() {
++        let data: &[u8] = b"hello, world";
++        let pkey1 = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
++
++        // Encrypt some data using the generated pkey
++        let encrypter = Encrypter::new(&pkey1).unwrap();
++        let mut encrypted = vec![0u8; encrypter.encrypt_len(data).unwrap()];
++        encrypter.encrypt(data, &mut encrypted).unwrap();
++
++        // Convert the pkey to OSSL_PARAMs and back into a PKey
++        let params = pkey1.to_data(Selection::Keypair).unwrap();
++        let pkey2: PKey<Private> = pkey_from_params(Id::RSA, &params).unwrap();
++
++        // Decrypt the data using the new pkey
++        let decrypter = Decrypter::new(&pkey2).unwrap();
++        let mut decrypted = vec![0u8; decrypter.decrypt_len(&encrypted).unwrap()];
++        let decrypted_len = decrypter.decrypt(&encrypted, &mut decrypted).unwrap();
++        decrypted.truncate(decrypted_len);
++        assert_eq!(data, &decrypted);
++    }
+ }
+diff --git a/src/pkey_ctx.rs b/src/pkey_ctx.rs
+index 17930cf9..e90b6f26 100644
+--- a/src/pkey_ctx.rs
++++ b/src/pkey_ctx.rs
+@@ -70,6 +70,12 @@ use crate::cipher::CipherRef;
+ use crate::error::ErrorStack;
+ use crate::md::MdRef;
+ use crate::nid::Nid;
++#[cfg(ossl300)]
++use crate::ossl_param::OsslParamArrayRef;
++#[cfg(ossl320)]
++use crate::ossl_param::OsslParamBuilder;
++#[cfg(ossl300)]
++use crate::pkey::Public;
+ use crate::pkey::{HasPrivate, HasPublic, Id, PKey, PKeyRef, Params, Private};
+ use crate::rsa::Padding;
+ use crate::sign::RsaPssSaltlen;
+@@ -125,6 +131,47 @@ impl NonceType {
+     pub const DETERMINISTIC_K: Self = NonceType(1);
+ }
+ 
++cfg_if! {
++    if #[cfg(ossl300)] {
++        #[derive(Debug, PartialEq)]
++        pub(crate) enum Selection {
++            /// Key parameters
++            KeyParameters,
++            /// Public key (including parameters, if applicable).
++            PublicKey,
++            /// Keypair, which includes private key, public key, and parameters (if available).
++            Keypair,
++        }
++
++        impl From<Selection> for i32 {
++            fn from(value: Selection) -> Self {
++                match value {
++                    Selection::KeyParameters => ffi::EVP_PKEY_KEY_PARAMETERS,
++                    Selection::PublicKey => ffi::EVP_PKEY_PUBLIC_KEY,
++                    Selection::Keypair => ffi::EVP_PKEY_KEYPAIR,
++                }
++            }
++        }
++
++        /// Selection for fromdata/todata operation.
++        pub(crate) trait SelectionT {
++            const SELECTION: Selection;
++        }
++
++        impl SelectionT for Params  {
++            const SELECTION: Selection = Selection::KeyParameters;
++        }
++
++        impl SelectionT for Public  {
++            const SELECTION: Selection = Selection::PublicKey;
++        }
++
++        impl SelectionT for Private  {
++            const SELECTION: Selection = Selection::Keypair;
++        }
++    }
++}
++
+ generic_foreign_type_and_impl_send_sync! {
+     type CType = ffi::EVP_PKEY_CTX;
+     fn drop = ffi::EVP_PKEY_CTX_free;
+@@ -445,6 +492,35 @@ impl<T> PkeyCtxRef<T> {
+         Ok(())
+     }
+ 
++    /// Prepares the context for creating a key from user data.
++    #[corresponds(EVP_PKEY_fromdata_init)]
++    #[inline]
++    #[cfg(ossl300)]
++    pub(crate) fn fromdata_init(&mut self) -> Result<(), ErrorStack> {
++        cvt(unsafe { ffi::EVP_PKEY_fromdata_init(self.as_ptr()) }).map(|_| ())
++    }
++
++    /// Convert a stack of Params into a PKey.
++    #[corresponds(EVP_PKEY_fromdata)]
++    #[inline]
++    #[cfg(ossl300)]
++    pub(crate) fn fromdata<K>(
++        &mut self,
++        params: &OsslParamArrayRef,
++        selection: Selection,
++    ) -> Result<PKey<K>, ErrorStack> {
++        let mut key_ptr = ptr::null_mut();
++        cvt(unsafe {
++            ffi::EVP_PKEY_fromdata(
++                self.as_ptr(),
++                &mut key_ptr,
++                selection.into(),
++                params.as_ptr(),
++            )
++        })?;
++        Ok(unsafe { PKey::from_ptr(key_ptr) })
++    }
++
+     /// Sets which algorithm was used to compute the digest used in a
+     /// signature. With RSA signatures this causes the signature to be wrapped
+     /// in a `DigestInfo` structure. This is almost always what you want with
+@@ -926,6 +1002,14 @@ impl<T> PkeyCtxRef<T> {
+         }
+     }
+ 
++    /// Sets parameters on the given context
++    #[corresponds(EVP_PKEY_CTX_set_params)]
++    #[cfg(ossl300)]
++    #[cfg_attr(not(ossl320), allow(dead_code))]
++    fn set_params(&mut self, params: &OsslParamArrayRef) -> Result<(), ErrorStack> {
++        cvt(unsafe { ffi::EVP_PKEY_CTX_set_params(self.as_ptr(), params.as_ptr()) }).map(|_| ())
++    }
++
+     /// Sets the nonce type for a private key context.
+     ///
+     /// The nonce for DSA and ECDSA can be either random (the default) or deterministic (as defined by RFC 6979).
+@@ -935,17 +1019,10 @@ impl<T> PkeyCtxRef<T> {
+     #[cfg(ossl320)]
+     #[corresponds(EVP_PKEY_CTX_set_params)]
+     pub fn set_nonce_type(&mut self, nonce_type: NonceType) -> Result<(), ErrorStack> {
+-        let nonce_field_name = c"nonce-type";
+-        let mut nonce_type = nonce_type.0;
+-        unsafe {
+-            let param_nonce =
+-                ffi::OSSL_PARAM_construct_uint(nonce_field_name.as_ptr(), &mut nonce_type);
+-            let param_end = ffi::OSSL_PARAM_construct_end();
+-
+-            let params = [param_nonce, param_end];
+-            cvt(ffi::EVP_PKEY_CTX_set_params(self.as_ptr(), params.as_ptr()))?;
+-        }
+-        Ok(())
++        let mut builder = OsslParamBuilder::new()?;
++        builder.add_uint(c"nonce-type", nonce_type.0)?;
++        let params = builder.to_param()?;
++        self.set_params(&params)
+     }
+ 
+     /// Gets the nonce type for a private key context.
+@@ -983,13 +1060,22 @@ impl<T> PkeyCtxRef<T> {
+         let mut builder = crate::ossl_param::OsslParamBuilder::new()?;
+         builder.add_octet_string(c"context-string", context)?;
+         let params = builder.to_param()?;
+-        unsafe {
+-            cvt(ffi::EVP_PKEY_CTX_set_params(self.as_ptr(), params.as_ptr()))?;
+-        }
+-        Ok(())
++        self.set_params(&params)
+     }
+ }
+ 
++/// Creates a new `PKey` from the given ID and parameters.
++#[cfg(ossl300)]
++#[allow(dead_code)] // TODO: remove when used by pkey creation
++pub(crate) fn pkey_from_params<K: SelectionT>(
++    id: Id,
++    params: &OsslParamArrayRef,
++) -> Result<PKey<K>, ErrorStack> {
++    let mut ctx = PkeyCtx::new_id(id)?;
++    ctx.fromdata_init()?;
++    ctx.fromdata(params, K::SELECTION)
++}
++
+ #[cfg(test)]
+ mod test {
+     use super::*;
+@@ -1002,6 +1088,8 @@ mod test {
+     #[cfg(ossl350)]
+     use crate::md_ctx::MdCtx;
+     use crate::nid::Nid;
++    #[cfg(ossl300)]
++    use crate::ossl_param::OsslParamBuilder;
+     #[cfg(ossl350)]
+     use crate::pkey::KeyType;
+     use crate::pkey::PKey;
+@@ -1443,4 +1531,26 @@ mxJ7imIrEg9nIQ==
+ 
+         assert!(ErrorStack::get().errors().is_empty());
+     }
++
++    #[test]
++    #[cfg(ossl300)]
++    fn test_pkey_from_params() {
++        let n = BigNum::from_u32(0xbc747fc5).unwrap();
++        let e = BigNum::from_u32(0x10001).unwrap();
++        let d = BigNum::from_u32(0x7b133399).unwrap();
++
++        let mut builder = OsslParamBuilder::new().unwrap();
++        builder.add_bn(c"n", &n).unwrap();
++        builder.add_bn(c"e", &e).unwrap();
++        builder.add_bn(c"d", &d).unwrap();
++        let params = builder.to_param().unwrap();
++
++        let pkey: PKey<Private> = pkey_from_params(Id::RSA, &params).unwrap();
++
++        let rsa = pkey.rsa().unwrap();
++
++        assert_eq!(rsa.n(), &n);
++        assert_eq!(rsa.e(), &e);
++        assert_eq!(rsa.d(), &d);
++    }
+ }

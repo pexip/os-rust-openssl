@@ -1,0 +1,531 @@
+rsa,ec,dsa: improve coverage of de-/serialisation methods
+https://github.com/rust-openssl/rust-openssl/pull/2446
+diff --git a/src/cipher_ctx.rs b/src/cipher_ctx.rs
+index 335de4ca..fe74f7e5 100644
+--- a/src/cipher_ctx.rs
++++ b/src/cipher_ctx.rs
+@@ -775,7 +775,7 @@ mod test {
+     #[cfg(not(any(boringssl, awslc)))]
+     fn seal_open() {
+         let private_pem = include_bytes!("../test/rsa.pem");
+-        let public_pem = include_bytes!("../test/rsa.pem.pub");
++        let public_pem = include_bytes!("../test/rsa.pub.pem");
+         let private_key = PKey::private_key_from_pem(private_pem).unwrap();
+         let public_key = PKey::public_key_from_pem(public_pem).unwrap();
+         let cipher = Cipher::aes_256_cbc();
+diff --git a/src/dsa.rs b/src/dsa.rs
+index 2b2dc40c..0efe53b0 100644
+--- a/src/dsa.rs
++++ b/src/dsa.rs
+@@ -506,6 +506,8 @@ mod test {
+     use crate::pkey::PKey;
+     #[cfg(not(any(boringssl, awslc_fips)))]
+     use crate::sign::{Signer, Verifier};
++    use crate::symm::Cipher;
++    use std::str::from_utf8;
+ 
+     #[test]
+     pub fn test_generate() {
+@@ -693,4 +695,63 @@ mod test {
+     fn p_panics_without_params() {
+         dsa_without_params().p();
+     }
++
++    #[test]
++    fn test_private_key_to_pem() {
++        let key = Dsa::generate(512).unwrap();
++        let pem = key.private_key_to_pem().unwrap();
++        let pem_str = from_utf8(&pem).unwrap();
++        assert!(
++            pem_str.contains("-----BEGIN DSA PRIVATE KEY-----"),
++            "{pem_str}"
++        );
++    }
++
++    #[test]
++    fn test_private_key_to_pem_password() {
++        let key = Dsa::generate(512).unwrap();
++        let pem = key
++            .private_key_to_pem_passphrase(Cipher::aes_128_cbc(), b"foobar")
++            .unwrap();
++        let pem_str = from_utf8(&pem).unwrap();
++        assert!(
++            pem_str.contains("-----BEGIN DSA PRIVATE KEY-----"),
++            "{pem_str}"
++        );
++        assert!(pem_str.contains("ENCRYPTED"), "{pem_str}");
++        assert!(pem_str.contains("AES-128-CBC"), "{pem_str}");
++    }
++
++    #[test]
++    fn test_private_key_to_der() {
++        let key = Dsa::generate(512).unwrap();
++        key.private_key_to_der().unwrap();
++    }
++
++    #[test]
++    fn test_public_key_from_pem() {
++        Dsa::public_key_from_pem(include_bytes!("../test/dsa.pub.pem")).unwrap();
++    }
++
++    #[test]
++    fn test_public_key_from_der() {
++        Dsa::public_key_from_der(include_bytes!("../test/dsa.pub.der")).unwrap();
++    }
++
++    #[test]
++    fn test_public_key_to_pem() {
++        let key = Dsa::public_key_from_der(include_bytes!("../test/dsa.pub.der")).unwrap();
++        let pem = key.public_key_to_pem().unwrap();
++        assert_eq!(
++            from_utf8(&pem).unwrap(),
++            include_str!("../test/dsa.pub.pem").replace("\r\n", "\n")
++        );
++    }
++
++    #[test]
++    fn test_public_key_to_der() {
++        let key = Dsa::public_key_from_pem(include_bytes!("../test/dsa.pub.pem")).unwrap();
++        let der = key.public_key_to_der().unwrap();
++        assert_eq!(der, include_bytes!("../test/dsa.pub.der"));
++    }
+ }
+diff --git a/src/ec.rs b/src/ec.rs
+index a5d0e76e..6c6e0918 100644
+--- a/src/ec.rs
++++ b/src/ec.rs
+@@ -1195,12 +1195,92 @@ impl<T> fmt::Debug for EcKey<T> {
+ #[cfg(test)]
+ mod test {
+     use hex::FromHex;
++    use std::str::from_utf8;
+ 
+     use super::*;
+     use crate::bn::{BigNum, BigNumContext};
+     use crate::nid::Nid;
+     use crate::symm::Cipher;
+ 
++    #[test]
++    fn test_private_key_from_pem() {
++        EcKey::private_key_from_pem(include_bytes!("../test/ec.pem")).unwrap();
++    }
++
++    #[test]
++    fn test_private_key_from_pem_trad() {
++        EcKey::private_key_from_pem(include_bytes!("../test/ec.trad.pem")).unwrap();
++    }
++
++    #[test]
++    fn test_private_key_from_pem_password() {
++        let key = include_bytes!("../test/ec-encrypted.pem");
++        EcKey::private_key_from_pem_passphrase(key, b"mypass").unwrap();
++    }
++
++    #[test]
++    fn test_private_key_from_pem_callback() {
++        let mut password_queried = false;
++        let key = include_bytes!("../test/ec-encrypted.pem");
++        EcKey::private_key_from_pem_callback(key, |password| {
++            password_queried = true;
++            password[..6].copy_from_slice(b"mypass");
++            Ok(6)
++        })
++        .unwrap();
++
++        assert!(password_queried);
++    }
++
++    #[test]
++    fn test_private_key_from_der() {
++        EcKey::private_key_from_der(include_bytes!("../test/ec.der")).unwrap();
++    }
++
++    #[test]
++    fn test_private_key_to_pem() {
++        let key = EcKey::private_key_from_pem(include_bytes!("../test/ec.pem")).unwrap();
++        let pem = key.private_key_to_pem().unwrap();
++        assert_eq!(
++            from_utf8(&pem).unwrap(),
++            include_str!("../test/ec.trad.pem").replace("\r\n", "\n")
++        );
++    }
++
++    #[test]
++    fn test_private_key_to_pem_password() {
++        let key = EcKey::private_key_from_pem(include_bytes!("../test/ec.pem")).unwrap();
++        let pem = key
++            .private_key_to_pem_passphrase(Cipher::aes_128_cbc(), b"foobar")
++            .unwrap();
++        EcKey::private_key_from_pem_passphrase(&pem, b"foobar").unwrap();
++        assert!(EcKey::private_key_from_pem_passphrase(&pem, b"fizzbuzz").is_err());
++    }
++
++    #[test]
++    fn test_private_key_to_der() {
++        let key = EcKey::private_key_from_pem(include_bytes!("../test/ec.pem")).unwrap();
++        let der = key.private_key_to_der().unwrap();
++        assert_eq!(der, include_bytes!("../test/ec.der"));
++    }
++
++    #[test]
++    fn test_public_key_to_pem() {
++        let keypair = EcKey::private_key_from_pem(include_bytes!("../test/ec.pem")).unwrap();
++        let pubkey_pem = keypair.public_key_to_pem().unwrap();
++        assert_eq!(
++            from_utf8(&pubkey_pem).unwrap(),
++            include_str!("../test/ec.pub.pem").replace("\r\n", "\n")
++        );
++    }
++
++    #[test]
++    fn test_public_key_to_der() {
++        let keypair = EcKey::private_key_from_pem(include_bytes!("../test/ec.pem")).unwrap();
++        let pubkey_der = keypair.public_key_to_der().unwrap();
++        assert_eq!(pubkey_der, include_bytes!("../test/ec.pub.der"));
++    }
++
+     #[test]
+     fn key_new_by_curve_name() {
+         EcKey::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+diff --git a/src/envelope.rs b/src/envelope.rs
+index f6ebc722..f84216f2 100644
+--- a/src/envelope.rs
++++ b/src/envelope.rs
+@@ -158,7 +158,7 @@ mod test {
+     #[test]
+     fn public_encrypt_private_decrypt() {
+         let private_pem = include_bytes!("../test/rsa.pem");
+-        let public_pem = include_bytes!("../test/rsa.pem.pub");
++        let public_pem = include_bytes!("../test/rsa.pub.pem");
+         let private_key = PKey::private_key_from_pem(private_pem).unwrap();
+         let public_key = PKey::public_key_from_pem(public_pem).unwrap();
+         let cipher = Cipher::aes_256_cbc();
+diff --git a/src/rsa.rs b/src/rsa.rs
+index 4a3fd1f7..90c48c8c 100644
+--- a/src/rsa.rs
++++ b/src/rsa.rs
+@@ -592,17 +592,37 @@ use ffi::{
+ #[cfg(test)]
+ mod test {
+     use crate::symm::Cipher;
++    use std::str::from_utf8;
+ 
+     use super::*;
+ 
+     #[test]
+-    fn test_from_password() {
++    fn test_private_key_from_pem() {
++        Rsa::private_key_from_pem(include_bytes!("../test/rsa.pem")).unwrap();
++    }
++
++    #[test]
++    fn test_private_key_from_pem_pkcs1() {
++        Rsa::private_key_from_pem(include_bytes!("../test/rsa.pkcs1.pem")).unwrap();
++    }
++    #[test]
++    fn test_private_key_from_der() {
++        Rsa::private_key_from_der(include_bytes!("../test/rsa.der")).unwrap();
++    }
++
++    #[test]
++    fn test_private_key_from_der_pkcs1() {
++        Rsa::private_key_from_der(include_bytes!("../test/rsa.pkcs1.der")).unwrap();
++    }
++
++    #[test]
++    fn test_private_key_from_pem_password() {
+         let key = include_bytes!("../test/rsa-encrypted.pem");
+         Rsa::private_key_from_pem_passphrase(key, b"mypass").unwrap();
+     }
+ 
+     #[test]
+-    fn test_from_password_callback() {
++    fn test_private_key_from_pem_callback() {
+         let mut password_queried = false;
+         let key = include_bytes!("../test/rsa-encrypted.pem");
+         Rsa::private_key_from_pem_callback(key, |password| {
+@@ -616,8 +636,18 @@ mod test {
+     }
+ 
+     #[test]
+-    fn test_to_password() {
+-        let key = Rsa::generate(2048).unwrap();
++    fn test_private_key_to_pem() {
++        let key = Rsa::private_key_from_der(include_bytes!("../test/rsa.der")).unwrap();
++        let pem = key.private_key_to_pem().unwrap();
++        assert_eq!(
++            from_utf8(&pem).unwrap(),
++            include_str!("../test/rsa.pkcs1.pem").replace("\r\n", "\n")
++        );
++    }
++
++    #[test]
++    fn test_private_key_to_pem_password() {
++        let key = Rsa::private_key_from_der(include_bytes!("../test/rsa.der")).unwrap();
+         let pem = key
+             .private_key_to_pem_passphrase(Cipher::aes_128_cbc(), b"foobar")
+             .unwrap();
+@@ -625,9 +655,16 @@ mod test {
+         assert!(Rsa::private_key_from_pem_passphrase(&pem, b"fizzbuzz").is_err());
+     }
+ 
++    #[test]
++    fn test_private_key_to_der_pkcs1() {
++        let key = super::Rsa::private_key_from_pem(include_bytes!("../test/rsa.pem")).unwrap();
++        let der = key.private_key_to_der().unwrap();
++        assert_eq!(der, include_bytes!("../test/rsa.pkcs1.der"));
++    }
++
+     #[test]
+     fn test_public_encrypt_private_decrypt_with_padding() {
+-        let key = include_bytes!("../test/rsa.pem.pub");
++        let key = include_bytes!("../test/rsa.pub.pem");
+         let public_key = Rsa::public_key_from_pem(key).unwrap();
+ 
+         let mut result = vec![0; public_key.size() as usize];
+@@ -689,25 +726,48 @@ mod test {
+     }
+ 
+     #[test]
+-    #[should_panic]
+     fn test_public_key_from_pem_pkcs1_file_panic() {
+         let key = include_bytes!("../test/key.pem.pub");
+-        Rsa::public_key_from_pem_pkcs1(key).unwrap();
++        assert!(Rsa::public_key_from_pem_pkcs1(key).is_err());
+     }
+ 
+     #[test]
+     fn test_public_key_to_pem_pkcs1() {
+-        let keypair = super::Rsa::generate(512).unwrap();
++        let keypair = super::Rsa::private_key_from_der(include_bytes!("../test/rsa.der")).unwrap();
+         let pubkey_pem = keypair.public_key_to_pem_pkcs1().unwrap();
+-        super::Rsa::public_key_from_pem_pkcs1(&pubkey_pem).unwrap();
++        assert_eq!(
++            from_utf8(&pubkey_pem).unwrap(),
++            include_str!("../test/rsa.pub.pkcs1.pem").replace("\r\n", "\n")
++        );
+     }
+ 
+     #[test]
+-    #[should_panic]
+-    fn test_public_key_from_pem_pkcs1_generate_panic() {
+-        let keypair = super::Rsa::generate(512).unwrap();
++    fn test_public_key_to_pem() {
++        let keypair = super::Rsa::private_key_from_der(include_bytes!("../test/rsa.der")).unwrap();
+         let pubkey_pem = keypair.public_key_to_pem().unwrap();
+-        super::Rsa::public_key_from_pem_pkcs1(&pubkey_pem).unwrap();
++        assert_eq!(
++            from_utf8(&pubkey_pem).unwrap(),
++            include_str!("../test/rsa.pub.pem").replace("\r\n", "\n")
++        );
++    }
++
++    #[test]
++    fn test_public_key_to_der() {
++        let keypair = super::Rsa::private_key_from_pem(include_bytes!("../test/rsa.pem")).unwrap();
++        let pubkey_der = keypair.public_key_to_der().unwrap();
++        assert_eq!(pubkey_der, include_bytes!("../test/rsa.pub.der"));
++    }
++
++    #[test]
++    fn test_public_key_to_der_pkcs1() {
++        let keypair = super::Rsa::private_key_from_pem(include_bytes!("../test/rsa.pem")).unwrap();
++        let pubkey_der = keypair.public_key_to_der_pkcs1().unwrap();
++        assert_eq!(pubkey_der, include_bytes!("../test/rsa.pub.pkcs1.der"));
++    }
++
++    #[test]
++    fn test_public_key_from_pem_pkcs1_generate_panic() {
++        assert!(Rsa::public_key_from_der_pkcs1(include_bytes!("../test/rsa.pub.der")).is_err());
+     }
+ 
+     #[test]
+diff --git a/test/dsa.pub.der b/test/dsa.pub.der
+new file mode 100644
+index 00000000..155ef840
+Binary files /dev/null and b/test/dsa.pub.der differ
+diff --git a/test/dsa.pem.pub b/test/dsa.pub.pem
+similarity index 100%
+rename from openssl/test/dsa.pem.pub
+rename to openssl/test/dsa.pub.pem
+diff --git a/test/ec-encrypted.pem b/test/ec-encrypted.pem
+new file mode 100644
+index 00000000..09fb1c45
+--- /dev/null
++++ b/test/ec-encrypted.pem
+@@ -0,0 +1,8 @@
++-----BEGIN EC PRIVATE KEY-----
++Proc-Type: 4,ENCRYPTED
++DEK-Info: AES-128-CBC,0CE431CD7484C8C28D0D45E4A1B66BC5
++
++PwoYZlzNjwHZmo3rFTXBeIx/LVow/2MLcZiTW1xmrK62CJYkwum3HooRHTTuTnea
++r89nGbVqndEIUauZj9/b3z+vaGDisp5cIvqizoQdHwlg7ymDcCdA16kNIu57avV4
++wXqC9DbpPeXbv++J4u7oYpjBiOKeysxwecKrJt1PVIo=
++-----END EC PRIVATE KEY-----
+diff --git a/test/ec.der b/test/ec.der
+new file mode 100644
+index 00000000..d8169132
+Binary files /dev/null and b/test/ec.der differ
+diff --git a/test/ec.pem b/test/ec.pem
+new file mode 100644
+index 00000000..9328c454
+--- /dev/null
++++ b/test/ec.pem
+@@ -0,0 +1,5 @@
++-----BEGIN PRIVATE KEY-----
++MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgzgpiv88Is/MiM52M
++DM3trxVKP1zRfemMfsmaAlR29QChRANCAATObF661wl1ITDTDX3Q7ZCe+Zd6KOwB
++7mJeZu9/6gOIosLO8QDwVOQSXKXvaeE+cZq9Hi8J3XccSe3uQl0JZ1sb
++-----END PRIVATE KEY-----
+diff --git a/test/ec.pub.der b/test/ec.pub.der
+new file mode 100644
+index 00000000..acc2b435
+Binary files /dev/null and b/test/ec.pub.der differ
+diff --git a/test/ec.pub.pem b/test/ec.pub.pem
+new file mode 100644
+index 00000000..96c4fa50
+--- /dev/null
++++ b/test/ec.pub.pem
+@@ -0,0 +1,4 @@
++-----BEGIN PUBLIC KEY-----
++MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzmxeutcJdSEw0w190O2QnvmXeijs
++Ae5iXmbvf+oDiKLCzvEA8FTkElyl72nhPnGavR4vCd13HEnt7kJdCWdbGw==
++-----END PUBLIC KEY-----
+diff --git a/test/ec.trad.pem b/test/ec.trad.pem
+new file mode 100644
+index 00000000..2c85c779
+--- /dev/null
++++ b/test/ec.trad.pem
+@@ -0,0 +1,5 @@
++-----BEGIN EC PRIVATE KEY-----
++MHcCAQEEIM4KYr/PCLPzIjOdjAzN7a8VSj9c0X3pjH7JmgJUdvUAoAoGCCqGSM49
++AwEHoUQDQgAEzmxeutcJdSEw0w190O2QnvmXeijsAe5iXmbvf+oDiKLCzvEA8FTk
++Elyl72nhPnGavR4vCd13HEnt7kJdCWdbGw==
++-----END EC PRIVATE KEY-----
+diff --git a/test/rsa.der b/test/rsa.der
+new file mode 100644
+index 00000000..500c05fa
+Binary files /dev/null and b/test/rsa.der differ
+diff --git a/test/rsa.pem b/test/rsa.pem
+index d8185fed..7c0f6fd1 100644
+--- a/test/rsa.pem
++++ b/test/rsa.pem
+@@ -1,27 +1,28 @@
+------BEGIN RSA PRIVATE KEY-----
+-MIIEowIBAAKCAQEAofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd/wWJcyQoTbji9k0
+-l8W26mPddxHmfHQp+Vaw+4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL+yRT+SFd2lZS+pC
+-gNMsD1W/YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb/7OMg0LOL+bSf63kpaSHSX
+-ndS5z5rexMdbBYUsLA9e+KXBdQOS+UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uD
+-Zlxvb3qCo5ZwKh9kG4LT6/I5IhlJH7aGhyxXFvUK+DWNmoudF8NAco9/h9iaGNj8
+-q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQIDAQABAoIBABKucaRpzQorw35S
+-bEUAVx8dYXUdZOlJcHtiWQ+dC6V8ljxAHj/PLyzTveyI5QO/xkObCyjIL303l2cf
+-UhPu2MFaJdjVzqACXuOrLot/eSFvxjvqVidTtAZExqFRJ9mylUVAoLvhowVWmC1O
+-n95fZCXxTUtxNEG1Xcc7m0rtzJKs45J+N/V9DP1edYH6USyPSWGp6wuA+KgHRnKK
+-Vf9GRx80JQY7nVNkL17eHoTWEwga+lwi0FEoW9Y7lDtWXYmKBWhUE+U8PGxlJf8f
+-40493HDw1WRQ/aSLoS4QTp3rn7gYgeHEvfJdkkf0UMhlknlo53M09EFPdadQ4TlU
+-bjqKc50CgYEA4BzEEOtIpmVdVEZNCqS7baC4crd0pqnRH/5IB3jw3bcxGn6QLvnE
+-tfdUdiYrqBdss1l58BQ3KhooKeQTa9AB0Hw/Py5PJdTJNPY8cQn7ouZ2KKDcmnPG
+-BY5t7yLc1QlQ5xHdwW1VhvKn+nXqhJTBgIPgtldC+KDV5z+y2XDwGUcCgYEAuQPE
+-fgmVtjL0Uyyx88GZFF1fOunH3+7cepKmtH4pxhtCoHqpWmT8YAmZxaewHgHAjLYs
+-p1ZSe7zFYHj7C6ul7TjeLQeZD/YwD66t62wDmpe/HlB+TnBA+njbglfIsRLtXlnD
+-zQkv5dTltRJ11BKBBypeeF6689rjcJIDEz9RWdcCgYAHAp9XcCSrn8wVkMVkKdb7
+-DOX4IKjzdahm+ctDAJN4O/y7OW5FKebvUjdAIt2GuoTZ71iTG+7F0F+lP88jtjP4
+-U4qe7VHoewl4MKOfXZKTe+YCS1XbNvfgwJ3Ltyl1OH9hWvu2yza7q+d5PCsDzqtm
+-27kxuvULVeya+TEdAB1ijQKBgQCH/3r6YrVH/uCWGy6bzV1nGNOdjKc9tmkfOJmN
+-54dxdixdpozCQ6U4OxZrsj3FcOhHBsqAHvX2uuYjagqvo3cOj1TRqNocX40omfCC
+-Mx3bD1yPPf/6TI2XECva/ggqEY2mYzmIiA5LVVmc5nrybr+lssFKneeyxN2Wq93S
+-0iJMdQKBgCGHewxzoa1r8ZMD0LETNrToK423K377UCYqXfg5XMclbrjPbEC3YI1Z
+-NqMtuhdBJqUnBi6tjKMF+34Xf0CUN8ncuXGO2CAYvO8PdyCixHX52ybaDjy1FtCE
+-6yUXjoKNXKvUm7MWGsAYH6f4IegOetN5NvmUMFStCSkh7ixZLkN1
+------END RSA PRIVATE KEY-----
++-----BEGIN PRIVATE KEY-----
++MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCh+BYK4uPJtGXO
++jS1lYmM2K5J9vinh8CR3/BYlzJChNuOL2TSXxbbqY913EeZ8dCn5VrD7io8ImtxL
++aYk8wTM/U+3QGbh3hCUv7JFP5IV3aVlL6kKA0ywPVb9ilE8TA5a8bpvfbr3SvaNn
++juygxmj3AbONv/s4yDQs4v5tJ/reSlpIdJed1LnPmt7Ex1sFhSwsD174pcF1A5L5
++ROjtZMEQxrZHYJqkeDrrnGya11UxMFBji4NmXG9veoKjlnAqH2QbgtPr8jkiGUkf
++toaHLFcW9Qr4NY2ai50Xw0Byj3+H2JoY2PyrZ62EWQwuz3WTOTY8BwNNb2BvniHg
++VFbK5emhAgMBAAECggEAEq5xpGnNCivDflJsRQBXHx1hdR1k6Ulwe2JZD50LpXyW
++PEAeP88vLNO97IjlA7/GQ5sLKMgvfTeXZx9SE+7YwVol2NXOoAJe46sui395IW/G
++O+pWJ1O0BkTGoVEn2bKVRUCgu+GjBVaYLU6f3l9kJfFNS3E0QbVdxzubSu3Mkqzj
++kn439X0M/V51gfpRLI9JYanrC4D4qAdGcopV/0ZHHzQlBjudU2QvXt4ehNYTCBr6
++XCLQUShb1juUO1ZdiYoFaFQT5Tw8bGUl/x/jTj3ccPDVZFD9pIuhLhBOneufuBiB
++4cS98l2SR/RQyGWSeWjnczT0QU91p1DhOVRuOopznQKBgQDgHMQQ60imZV1URk0K
++pLttoLhyt3SmqdEf/kgHePDdtzEafpAu+cS191R2JiuoF2yzWXnwFDcqGigp5BNr
++0AHQfD8/Lk8l1Mk09jxxCfui5nYooNyac8YFjm3vItzVCVDnEd3BbVWG8qf6deqE
++lMGAg+C2V0L4oNXnP7LZcPAZRwKBgQC5A8R+CZW2MvRTLLHzwZkUXV866cff7tx6
++kqa0finGG0KgeqlaZPxgCZnFp7AeAcCMtiynVlJ7vMVgePsLq6XtON4tB5kP9jAP
++rq3rbAOal78eUH5OcED6eNuCV8ixEu1eWcPNCS/l1OW1EnXUEoEHKl54Xrrz2uNw
++kgMTP1FZ1wKBgAcCn1dwJKufzBWQxWQp1vsM5fggqPN1qGb5y0MAk3g7/Ls5bkUp
++5u9SN0Ai3Ya6hNnvWJMb7sXQX6U/zyO2M/hTip7tUeh7CXgwo59dkpN75gJLVds2
++9+DAncu3KXU4f2Fa+7bLNrur53k8KwPOq2bbuTG69QtV7Jr5MR0AHWKNAoGBAIf/
++evpitUf+4JYbLpvNXWcY052Mpz22aR84mY3nh3F2LF2mjMJDpTg7FmuyPcVw6EcG
++yoAe9fa65iNqCq+jdw6PVNGo2hxfjSiZ8IIzHdsPXI89//pMjZcQK9r+CCoRjaZj
++OYiIDktVWZzmevJuv6WywUqd57LE3Zar3dLSIkx1AoGAIYd7DHOhrWvxkwPQsRM2
++tOgrjbcrfvtQJipd+DlcxyVuuM9sQLdgjVk2oy26F0EmpScGLq2MowX7fhd/QJQ3
++ydy5cY7YIBi87w93IKLEdfnbJtoOPLUW0ITrJReOgo1cq9SbsxYawBgfp/gh6A56
++03k2+ZQwVK0JKSHuLFkuQ3U=
++-----END PRIVATE KEY-----
+diff --git a/test/rsa.pkcs1.der b/test/rsa.pkcs1.der
+new file mode 100644
+index 00000000..500c05fa
+Binary files /dev/null and b/test/rsa.pkcs1.der differ
+diff --git a/test/rsa.pkcs1.pem b/test/rsa.pkcs1.pem
+new file mode 100644
+index 00000000..d8185fed
+--- /dev/null
++++ b/test/rsa.pkcs1.pem
+@@ -0,0 +1,27 @@
++-----BEGIN RSA PRIVATE KEY-----
++MIIEowIBAAKCAQEAofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd/wWJcyQoTbji9k0
++l8W26mPddxHmfHQp+Vaw+4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL+yRT+SFd2lZS+pC
++gNMsD1W/YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb/7OMg0LOL+bSf63kpaSHSX
++ndS5z5rexMdbBYUsLA9e+KXBdQOS+UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uD
++Zlxvb3qCo5ZwKh9kG4LT6/I5IhlJH7aGhyxXFvUK+DWNmoudF8NAco9/h9iaGNj8
++q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQIDAQABAoIBABKucaRpzQorw35S
++bEUAVx8dYXUdZOlJcHtiWQ+dC6V8ljxAHj/PLyzTveyI5QO/xkObCyjIL303l2cf
++UhPu2MFaJdjVzqACXuOrLot/eSFvxjvqVidTtAZExqFRJ9mylUVAoLvhowVWmC1O
++n95fZCXxTUtxNEG1Xcc7m0rtzJKs45J+N/V9DP1edYH6USyPSWGp6wuA+KgHRnKK
++Vf9GRx80JQY7nVNkL17eHoTWEwga+lwi0FEoW9Y7lDtWXYmKBWhUE+U8PGxlJf8f
++40493HDw1WRQ/aSLoS4QTp3rn7gYgeHEvfJdkkf0UMhlknlo53M09EFPdadQ4TlU
++bjqKc50CgYEA4BzEEOtIpmVdVEZNCqS7baC4crd0pqnRH/5IB3jw3bcxGn6QLvnE
++tfdUdiYrqBdss1l58BQ3KhooKeQTa9AB0Hw/Py5PJdTJNPY8cQn7ouZ2KKDcmnPG
++BY5t7yLc1QlQ5xHdwW1VhvKn+nXqhJTBgIPgtldC+KDV5z+y2XDwGUcCgYEAuQPE
++fgmVtjL0Uyyx88GZFF1fOunH3+7cepKmtH4pxhtCoHqpWmT8YAmZxaewHgHAjLYs
++p1ZSe7zFYHj7C6ul7TjeLQeZD/YwD66t62wDmpe/HlB+TnBA+njbglfIsRLtXlnD
++zQkv5dTltRJ11BKBBypeeF6689rjcJIDEz9RWdcCgYAHAp9XcCSrn8wVkMVkKdb7
++DOX4IKjzdahm+ctDAJN4O/y7OW5FKebvUjdAIt2GuoTZ71iTG+7F0F+lP88jtjP4
++U4qe7VHoewl4MKOfXZKTe+YCS1XbNvfgwJ3Ltyl1OH9hWvu2yza7q+d5PCsDzqtm
++27kxuvULVeya+TEdAB1ijQKBgQCH/3r6YrVH/uCWGy6bzV1nGNOdjKc9tmkfOJmN
++54dxdixdpozCQ6U4OxZrsj3FcOhHBsqAHvX2uuYjagqvo3cOj1TRqNocX40omfCC
++Mx3bD1yPPf/6TI2XECva/ggqEY2mYzmIiA5LVVmc5nrybr+lssFKneeyxN2Wq93S
++0iJMdQKBgCGHewxzoa1r8ZMD0LETNrToK423K377UCYqXfg5XMclbrjPbEC3YI1Z
++NqMtuhdBJqUnBi6tjKMF+34Xf0CUN8ncuXGO2CAYvO8PdyCixHX52ybaDjy1FtCE
++6yUXjoKNXKvUm7MWGsAYH6f4IegOetN5NvmUMFStCSkh7ixZLkN1
++-----END RSA PRIVATE KEY-----
+diff --git a/test/rsa.pub.der b/test/rsa.pub.der
+new file mode 100644
+index 00000000..242d20b4
+Binary files /dev/null and b/test/rsa.pub.der differ
+diff --git a/test/rsa.pem.pub b/test/rsa.pub.pem
+similarity index 100%
+rename from openssl/test/rsa.pem.pub
+rename to openssl/test/rsa.pub.pem
+diff --git a/test/rsa.pub.pkcs1.der b/test/rsa.pub.pkcs1.der
+new file mode 100644
+index 00000000..e8026cda
+Binary files /dev/null and b/test/rsa.pub.pkcs1.der differ
+diff --git a/test/rsa.pub.pkcs1.pem b/test/rsa.pub.pkcs1.pem
+new file mode 100644
+index 00000000..864ee0c5
+--- /dev/null
++++ b/test/rsa.pub.pkcs1.pem
+@@ -0,0 +1,8 @@
++-----BEGIN RSA PUBLIC KEY-----
++MIIBCgKCAQEAofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd/wWJcyQoTbji9k0l8W2
++6mPddxHmfHQp+Vaw+4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL+yRT+SFd2lZS+pCgNMs
++D1W/YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb/7OMg0LOL+bSf63kpaSHSXndS5
++z5rexMdbBYUsLA9e+KXBdQOS+UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxv
++b3qCo5ZwKh9kG4LT6/I5IhlJH7aGhyxXFvUK+DWNmoudF8NAco9/h9iaGNj8q2et
++hFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQIDAQAB
++-----END RSA PUBLIC KEY-----

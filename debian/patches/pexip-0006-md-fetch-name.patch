@@ -12,6 +12,15 @@ index fac3443a8..4cd4d335c 100644
  use std::fmt;
  use std::io;
  use std::io::prelude::*;
+@@ -40,7 +40,7 @@ use std::ptr;
+ 
+ use crate::error::ErrorStack;
+ use crate::nid::Nid;
+-use crate::{cvt, cvt_p};
++use crate::{cvt, cvt_p, cvt_p_const};
+ use openssl_macros::corresponds;
+ 
+ cfg_if! {
 @@ -94,6 +94,15 @@ impl MessageDigest {
          }
      }
@@ -40,7 +49,7 @@ index fac3443a8..4cd4d335c 100644
  }
  
  unsafe impl Sync for MessageDigest {}
-@@ -888,4 +902,20 @@ mod tests {
+@@ -887,4 +901,20 @@ mod tests {
              MessageDigest::sha256().as_ptr()
          )
      }
