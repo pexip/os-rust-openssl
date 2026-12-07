@@ -5,7 +5,6 @@
 //! using the private key that can be validated with the public key but not be generated
 //! without the private key.
 
-use cfg_if::cfg_if;
 use foreign_types::{ForeignType, ForeignTypeRef};
 #[cfg(not(any(boringssl, awslc)))]
 use libc::c_int;
@@ -38,7 +37,7 @@ generic_foreign_type_and_impl_send_sync! {
     ///
     /// OpenSSL documentation at [`DSA_new`]
     ///
-    /// [`DSA_new`]: https://www.openssl.org/docs/manmaster/crypto/DSA_new.html
+    /// [`DSA_new`]: https://docs.openssl.org/master/man3/DSA_new/
     ///
     /// # Examples
     ///
@@ -73,7 +72,8 @@ impl<T> ToOwned for DsaRef<T> {
 
     fn to_owned(&self) -> Dsa<T> {
         unsafe {
-            ffi::DSA_up_ref(self.as_ptr());
+            let r = ffi::DSA_up_ref(self.as_ptr());
+            assert!(r == 1);
             Dsa::from_ptr(self.as_ptr())
         }
     }
@@ -157,35 +157,77 @@ where
     }
 
     /// Returns the DSA prime parameter of `self`.
+    ///
+    /// Panics if `self` has no prime parameter set. Use [`DsaRef::p_opt`] to
+    /// handle that case without a panic.
     #[corresponds(DSA_get0_pqg)]
     pub fn p(&self) -> &BigNumRef {
+        self.p_opt().expect("DSA has no p parameter")
+    }
+
+    /// Returns the DSA prime parameter of `self`, or `None` if it is not set.
+    #[corresponds(DSA_get0_pqg)]
+    pub fn p_opt(&self) -> Option<&BigNumRef> {
         unsafe {
             let mut p = ptr::null();
             DSA_get0_pqg(self.as_ptr(), &mut p, ptr::null_mut(), ptr::null_mut());
-            BigNumRef::from_const_ptr(p)
+            BigNumRef::from_const_ptr_opt(p)
         }
     }
 
     /// Returns the DSA sub-prime parameter of `self`.
+    ///
+    /// Panics if `self` has no sub-prime parameter set. Use [`DsaRef::q_opt`]
+    /// to handle that case without a panic.
     #[corresponds(DSA_get0_pqg)]
     pub fn q(&self) -> &BigNumRef {
+        self.q_opt().expect("DSA has no q parameter")
+    }
+
+    /// Returns the DSA sub-prime parameter of `self`, or `None` if it is not
+    /// set.
+    #[corresponds(DSA_get0_pqg)]
+    pub fn q_opt(&self) -> Option<&BigNumRef> {
         unsafe {
             let mut q = ptr::null();
             DSA_get0_pqg(self.as_ptr(), ptr::null_mut(), &mut q, ptr::null_mut());
-            BigNumRef::from_const_ptr(q)
+            BigNumRef::from_const_ptr_opt(q)
         }
     }
 
     /// Returns the DSA base parameter of `self`.
+    ///
+    /// Panics if `self` has no base parameter set. Use [`DsaRef::g_opt`] to
+    /// handle that case without a panic.
     #[corresponds(DSA_get0_pqg)]
     pub fn g(&self) -> &BigNumRef {
+        self.g_opt().expect("DSA has no g parameter")
+    }
+
+    /// Returns the DSA base parameter of `self`, or `None` if it is not set.
+    #[corresponds(DSA_get0_pqg)]
+    pub fn g_opt(&self) -> Option<&BigNumRef> {
         unsafe {
             let mut g = ptr::null();
             DSA_get0_pqg(self.as_ptr(), ptr::null_mut(), ptr::null_mut(), &mut g);
-            BigNumRef::from_const_ptr(g)
+            BigNumRef::from_const_ptr_opt(g)
         }
     }
 }
+/// Returns an error if any of the p, q, g parameters are missing.
+///
+/// `d2i_DSA_PUBKEY` accepts a SubjectPublicKeyInfo whose AlgorithmIdentifier
+/// parameters are absent, which leaves the key without p, q and g.
+fn check_pqg<T>(dsa: &DsaRef<T>) -> Result<(), ErrorStack>
+where
+    T: HasParams,
+{
+    if dsa.p_opt().is_none() || dsa.q_opt().is_none() || dsa.g_opt().is_none() {
+        return Err(ErrorStack::get());
+    }
+    Ok(())
+}
+
 #[cfg(any(boringssl, awslc))]
 type BitType = libc::c_uint;
 #[cfg(not(any(boringssl, awslc)))]
@@ -268,22 +310,41 @@ impl Dsa<Private> {
 }
 
 impl Dsa<Public> {
-    from_pem! {
-        /// Decodes a PEM-encoded SubjectPublicKeyInfo structure containing a DSA key.
-        ///
-        /// The input should have a header of `-----BEGIN PUBLIC KEY-----`.
-        #[corresponds(PEM_read_bio_DSA_PUBKEY)]
-        public_key_from_pem,
-        Dsa<Public>,
-        ffi::PEM_read_bio_DSA_PUBKEY
+    /// Decodes a PEM-encoded SubjectPublicKeyInfo structure containing a DSA key.
+    ///
+    /// The input should have a header of `-----BEGIN PUBLIC KEY-----`.
+    ///
+    /// A key whose AlgorithmIdentifier carries no DSA parameters is rejected.
+    #[corresponds(PEM_read_bio_DSA_PUBKEY)]
+    pub fn public_key_from_pem(pem: &[u8]) -> Result<Dsa<Public>, ErrorStack> {
+        unsafe {
+            crate::init();
+            let bio = crate::bio::MemBioSlice::new(pem)?;
+            let dsa = cvt_p(ffi::PEM_read_bio_DSA_PUBKEY(
+                bio.as_ptr(),
+                ptr::null_mut(),
+                None,
+                ptr::null_mut(),
+            ))
+            .map(|p| Dsa::from_ptr(p))?;
+            check_pqg(&dsa)?;
+            Ok(dsa)
+        }
     }
 
-    from_der! {
-        /// Decodes a DER-encoded SubjectPublicKeyInfo structure containing a DSA key.
-        #[corresponds(d2i_DSA_PUBKEY)]
-        public_key_from_der,
-        Dsa<Public>,
-        ffi::d2i_DSA_PUBKEY
+    /// Decodes a DER-encoded SubjectPublicKeyInfo structure containing a DSA key.
+    ///
+    /// A key whose AlgorithmIdentifier carries no DSA parameters is rejected.
+    #[corresponds(d2i_DSA_PUBKEY)]
+    pub fn public_key_from_der(der: &[u8]) -> Result<Dsa<Public>, ErrorStack> {
+        unsafe {
+            ffi::init();
+            let len = ::std::cmp::min(der.len(), libc::c_long::MAX as usize) as libc::c_long;
+            let dsa = cvt_p(ffi::d2i_DSA_PUBKEY(ptr::null_mut(), &mut der.as_ptr(), len))
+                .map(|p| Dsa::from_ptr(p))?;
+            check_pqg(&dsa)?;
+            Ok(dsa)
+        }
     }
 
     /// Create a new DSA key with only public components.
@@ -314,67 +375,7 @@ impl<T> fmt::Debug for Dsa<T> {
     }
 }
 
-cfg_if! {
-    if #[cfg(any(ossl110, libressl273, boringssl, awslc))] {
-        use ffi::{DSA_get0_key, DSA_get0_pqg, DSA_set0_key, DSA_set0_pqg};
-    } else {
-        #[allow(bad_style)]
-        unsafe fn DSA_get0_pqg(
-            d: *mut ffi::DSA,
-            p: *mut *const ffi::BIGNUM,
-            q: *mut *const ffi::BIGNUM,
-            g: *mut *const ffi::BIGNUM)
-        {
-            if !p.is_null() {
-                *p = (*d).p;
-            }
-            if !q.is_null() {
-                *q = (*d).q;
-            }
-            if !g.is_null() {
-                *g = (*d).g;
-            }
-        }
-
-        #[allow(bad_style)]
-        unsafe fn DSA_get0_key(
-            d: *mut ffi::DSA,
-            pub_key: *mut *const ffi::BIGNUM,
-            priv_key: *mut *const ffi::BIGNUM)
-        {
-            if !pub_key.is_null() {
-                *pub_key = (*d).pub_key;
-            }
-            if !priv_key.is_null() {
-                *priv_key = (*d).priv_key;
-            }
-        }
-
-        #[allow(bad_style)]
-        unsafe fn DSA_set0_key(
-            d: *mut ffi::DSA,
-            pub_key: *mut ffi::BIGNUM,
-            priv_key: *mut ffi::BIGNUM) -> c_int
-        {
-            (*d).pub_key = pub_key;
-            (*d).priv_key = priv_key;
-            1
-        }
-
-        #[allow(bad_style)]
-        unsafe fn DSA_set0_pqg(
-            d: *mut ffi::DSA,
-            p: *mut ffi::BIGNUM,
-            q: *mut ffi::BIGNUM,
-            g: *mut ffi::BIGNUM) -> c_int
-        {
-            (*d).p = p;
-            (*d).q = q;
-            (*d).g = g;
-            1
-        }
-    }
-}
+use ffi::{DSA_get0_key, DSA_get0_pqg, DSA_set0_key, DSA_set0_pqg};
 
 foreign_type_and_impl_send_sync! {
     type CType = ffi::DSA_SIG;
@@ -493,51 +494,17 @@ impl DsaSigRef {
     }
 }
 
-cfg_if! {
-    if #[cfg(any(ossl110, libressl273, boringssl, awslc))] {
-        use ffi::{DSA_SIG_set0, DSA_SIG_get0};
-    } else {
-        #[allow(bad_style)]
-        unsafe fn DSA_SIG_set0(
-            sig: *mut ffi::DSA_SIG,
-            r: *mut ffi::BIGNUM,
-            s: *mut ffi::BIGNUM,
-        ) -> c_int {
-            if r.is_null() || s.is_null() {
-                return 0;
-            }
-            ffi::BN_clear_free((*sig).r);
-            ffi::BN_clear_free((*sig).s);
-            (*sig).r = r;
-            (*sig).s = s;
-            1
-        }
-
-        #[allow(bad_style)]
-        unsafe fn DSA_SIG_get0(
-            sig: *const ffi::DSA_SIG,
-            pr: *mut *const ffi::BIGNUM,
-            ps: *mut *const ffi::BIGNUM)
-        {
-            if !pr.is_null() {
-                (*pr) = (*sig).r;
-            }
-            if !ps.is_null() {
-                (*ps) = (*sig).s;
-            }
-        }
-    }
-}
+use ffi::{DSA_SIG_get0, DSA_SIG_set0};
 
 #[cfg(test)]
 mod test {
     use super::*;
     use crate::bn::BigNumContext;
-    #[cfg(not(boringssl))]
+    #[cfg(not(any(boringssl, awslc_fips)))]
     use crate::hash::MessageDigest;
-    #[cfg(not(boringssl))]
+    #[cfg(not(any(boringssl, awslc_fips)))]
     use crate::pkey::PKey;
-    #[cfg(not(boringssl))]
+    #[cfg(not(any(boringssl, awslc_fips)))]
     use crate::sign::{Signer, Verifier};
 
     #[test]
@@ -607,7 +574,7 @@ mod test {
     }
 
     #[test]
-    #[cfg(not(boringssl))]
+    #[cfg(not(any(boringssl, awslc_fips)))]
     fn test_signature() {
         const TEST_DATA: &[u8] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
         let dsa_ref = Dsa::generate(1024).unwrap();
@@ -648,7 +615,7 @@ mod test {
     }
 
     #[test]
-    #[cfg(not(boringssl))]
+    #[cfg(not(any(boringssl, awslc_fips)))]
     fn test_signature_der() {
         use std::convert::TryInto;
 
@@ -693,5 +660,37 @@ mod test {
         .unwrap();
         let s = format!("{:?}", sig);
         assert_eq!(s, "DsaSig { r: 774484690634577222213819810519929266740561094381, s: 910998676210681457251421818099943952372231273347 }");
+    }
+
+    /// A DER SubjectPublicKeyInfo with algorithm id-dsa and ABSENT parameters.
+    const DSA_SPKI_NO_PARAMS: &[u8] = &[
+        0x30, 0x11, 0x30, 0x09, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x38, 0x04, 0x01, 0x03, 0x04,
+        0x00, 0x02, 0x01, 0x05,
+    ];
+
+    fn dsa_without_params() -> Dsa<Params> {
+        unsafe {
+            ffi::init();
+            Dsa::from_ptr(cvt_p(ffi::DSA_new()).unwrap())
+        }
+    }
+
+    #[test]
+    fn public_key_from_der_rejects_missing_params() {
+        assert!(Dsa::public_key_from_der(DSA_SPKI_NO_PARAMS).is_err());
+    }
+
+    #[test]
+    fn p_opt_is_none_without_params() {
+        let dsa = dsa_without_params();
+        assert!(dsa.p_opt().is_none());
+        assert!(dsa.q_opt().is_none());
+        assert!(dsa.g_opt().is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "DSA has no p parameter")]
+    fn p_panics_without_params() {
+        dsa_without_params().p();
     }
 }
