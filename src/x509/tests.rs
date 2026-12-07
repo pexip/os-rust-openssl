@@ -2,9 +2,10 @@ use std::cmp::Ordering;
 
 use crate::asn1::{Asn1Object, Asn1OctetString, Asn1Time};
 use crate::bn::{BigNum, MsbOption};
+use crate::error::ErrorStack;
 use crate::hash::MessageDigest;
 use crate::nid::Nid;
-use crate::pkey::{PKey, Private};
+use crate::pkey::{PKey, PKeyRef, Private};
 use crate::rsa::Rsa;
 #[cfg(not(any(boringssl, awslc)))]
 use crate::ssl::SslFiletype;
@@ -16,22 +17,19 @@ use crate::x509::extension::{
 #[cfg(not(any(boringssl, awslc)))]
 use crate::x509::store::X509Lookup;
 use crate::x509::store::X509StoreBuilder;
-#[cfg(any(ossl102, boringssl, libressl261, awslc))]
 use crate::x509::verify::{X509VerifyFlags, X509VerifyParam};
-#[cfg(any(ossl102, boringssl, awslc))]
-use crate::x509::X509PurposeId;
-#[cfg(any(ossl102, boringssl, libressl261, awslc))]
-use crate::x509::X509PurposeRef;
+use crate::x509::{
+    CrlNumber, X509CrlBuilder, X509ExtendedKeyUsage, X509KeyUsage, X509PurposeId, X509PurposeRef,
+    X509Ref, X509RevokedBuilder,
+};
 #[cfg(ossl110)]
 use crate::x509::{CrlReason, X509Builder};
 use crate::x509::{
     CrlStatus, X509Crl, X509Extension, X509Name, X509Req, X509StoreContext, X509VerifyResult, X509,
 };
-
 #[cfg(ossl110)]
 use foreign_types::ForeignType;
 use hex::{self, FromHex};
-#[cfg(any(ossl102, boringssl, libressl261, awslc))]
 use libc::time_t;
 
 use super::{AuthorityInformationAccess, CertificateIssuer, ReasonCode};
@@ -47,7 +45,7 @@ fn test_cert_loading() {
     let cert = X509::from_pem(cert).unwrap();
     let fingerprint = cert.digest(MessageDigest::sha1()).unwrap();
 
-    let hash_str = "59172d9313e84459bcff27f967e79e6e9217e584";
+    let hash_str = "0b8fe8f15bdc0ef5d32acbd9a872b80bcbde8fe6";
     let hash_vec = Vec::from_hex(hash_str).unwrap();
 
     assert_eq!(hash_vec, &*fingerprint);
@@ -66,7 +64,7 @@ fn test_debug() {
     assert!(debugged.contains(r#"countryName = "AU""#));
     assert!(debugged.contains(r#"stateOrProvinceName = "Some-State""#));
     assert!(debugged.contains(r#"not_before: Aug 14 17:00:03 2016 GMT"#));
-    assert!(debugged.contains(r#"not_after: Aug 12 17:00:03 2026 GMT"#));
+    assert!(debugged.contains(r#"not_after: Dec 31 23:59:59 2037 GMT"#));
 }
 
 #[test]
@@ -77,7 +75,7 @@ fn test_cert_issue_validity() {
     let not_after = cert.not_after().to_string();
 
     assert_eq!(not_before, "Aug 14 17:00:03 2016 GMT");
-    assert_eq!(not_after, "Aug 12 17:00:03 2026 GMT");
+    assert_eq!(not_after, "Dec 31 23:59:59 2037 GMT");
 }
 
 #[test]
@@ -114,7 +112,7 @@ fn test_nid_values() {
     assert_eq!(email.data().as_slice(), b"test@example.com");
 
     let friendly = subject.entries_by_nid(Nid::FRIENDLYNAME).next().unwrap();
-    assert_eq!(&**friendly.data().as_utf8().unwrap(), "Example");
+    assert_eq!(friendly.data().to_string().unwrap(), "Example");
 }
 
 #[test]
@@ -137,7 +135,7 @@ fn test_nameref_iterator() {
 
     let friendly = all_entries.next().unwrap();
     assert_eq!(friendly.object().nid().as_raw(), Nid::FRIENDLYNAME.as_raw());
-    assert_eq!(&**friendly.data().as_utf8().unwrap(), "Example");
+    assert_eq!(friendly.data().to_string().unwrap(), "Example");
 
     if all_entries.next().is_some() {
         panic!();
@@ -223,10 +221,10 @@ fn test_authority_issuer_and_serial() {
     assert_eq!(1, authority_issuer.len());
     let dn = authority_issuer[0].directory_name().unwrap();
     let mut o = dn.entries_by_nid(Nid::ORGANIZATIONNAME);
-    let o = o.next().unwrap().data().as_utf8().unwrap();
+    let o = o.next().unwrap().data().to_string().unwrap();
     assert_eq!(o.as_bytes(), b"PyCA");
     let mut cn = dn.entries_by_nid(Nid::COMMONNAME);
-    let cn = cn.next().unwrap().data().as_utf8().unwrap();
+    let cn = cn.next().unwrap().data().to_string().unwrap();
     assert_eq!(cn.as_bytes(), b"cryptography.io");
 
     let authority_serial = cert.authority_serial().unwrap();
@@ -354,6 +352,14 @@ fn x509_builder() {
         .unwrap();
     assert_eq!(cn.data().as_slice(), b"foobar.com");
     assert_eq!(serial, x509.serial_number().to_bn().unwrap());
+    assert_eq!(
+        x509.key_usage(),
+        Some(X509KeyUsage::DIGITAL_SIGNATURE | X509KeyUsage::KEY_ENCIPHERMENT)
+    );
+    assert_eq!(
+        x509.extended_key_usage(),
+        Some(X509ExtendedKeyUsage::SSL_SERVER | X509ExtendedKeyUsage::SSL_CLIENT)
+    );
 }
 
 #[test]
@@ -383,6 +389,7 @@ fn x509_extension_new_from_der() {
 #[test]
 fn x509_extension_to_der() {
     let builder = X509::builder().unwrap();
+    let bn = BigNum::from_u32(42).unwrap();
 
     for (ext, expected) in [
         (
@@ -412,6 +419,13 @@ fn x509_extension_to_der() {
                 .build()
                 .unwrap(),
             b"0\x22\x06\x03U\x1d%\x04\x1b0\x19\x06\x08+\x06\x01\x05\x05\x07\x03\x01\x06\x03\x887\x01\x06\x08+\x06\x01\x05\x05\x07\x03\x02",
+        ),
+        (
+            CrlNumber::new(bn)
+                .unwrap()
+                .build()
+                .unwrap(),
+            b"\x30\x0a\x06\x03\x55\x1d\x14\x04\x03\x02\x01\x2a",
         ),
     ] {
         assert_eq!(&ext.to_der().unwrap(), expected);
@@ -470,11 +484,11 @@ fn test_stack_from_pem() {
     assert_eq!(certs.len(), 2);
     assert_eq!(
         hex::encode(certs[0].digest(MessageDigest::sha1()).unwrap()),
-        "59172d9313e84459bcff27f967e79e6e9217e584"
+        "0b8fe8f15bdc0ef5d32acbd9a872b80bcbde8fe6"
     );
     assert_eq!(
         hex::encode(certs[1].digest(MessageDigest::sha1()).unwrap()),
-        "c0cbdf7cdd03c9773e5468e1f6d2da7d5cbb1875"
+        "9826e2edbd5b80acd2a868ffcca95a86e7a4ad72"
     );
 }
 
@@ -496,13 +510,13 @@ fn signature() {
     let signature = cert.signature();
     assert_eq!(
         hex::encode(signature.as_slice()),
-        "4af607b889790b43470442cfa551cdb8b6d0b0340d2958f76b9e3ef6ad4992230cead6842587f0ecad5\
-         78e6e11a221521e940187e3d6652de14e84e82f6671f097cc47932e022add3c0cb54a26bf27fa84c107\
-         4971caa6bee2e42d34a5b066c427f2d452038082b8073993399548088429de034fdd589dcfb0dd33be7\
-         ebdfdf698a28d628a89568881d658151276bde333600969502c4e62e1d3470a683364dfb241f78d310a\
-         89c119297df093eb36b7fd7540224f488806780305d1e79ffc938fe2275441726522ab36d88348e6c51\
-         f13dcc46b5e1cdac23c974fd5ef86aa41e91c9311655090a52333bc79687c748d833595d4c5f987508f\
-         e121997410d37c"
+        "99195ffd60e2ace1f28b3c9bf2b7e7a73ec43258a66e5a02e6d8312bc311485610fad2fa9d286a832da\
+         12dcb15d4e369e4a9ebbc99c5c56b9a2fbd0b5e6b40a2cfe792f6c511b5a3f7a6423202c6b0b2873ab7\
+         d3d67bac879300877c48e9a319fdab263a26f5418556a6ac7bca5b944325907d4b95779b9c8800693c2\
+         47d2eaa481f613a255c6d265543997ef10db2b577736bd54e6049fe82a6dcccbf5ef15e27a1bd0a066c\
+         7747cf770a0a5404b65199930d8200a1a1d7f07563ed96c2e7f3b0fd188bf80de4024fd7ff53227aa12\
+         4034f60f5cc18ed68af7f025afc6dfbdee356fcaa5fb903e2f6e3ed5547693dc89eafafae20767611a2\
+         11be4208612ffb"
     );
     let algorithm = cert.signature_algorithm();
     assert_eq!(algorithm.object().nid(), Nid::SHA256WITHRSAENCRYPTION);
@@ -539,6 +553,64 @@ fn test_verify_cert() {
 }
 
 #[test]
+fn test_store_ctx_cleared_after_init() {
+    let mut context = X509StoreContext::new().unwrap();
+
+    {
+        let cert = include_bytes!("../../test/cert.pem");
+        let cert = X509::from_pem(cert).unwrap();
+        let ca = include_bytes!("../../test/root-ca.pem");
+        let ca = X509::from_pem(ca).unwrap();
+        let chain = Stack::new().unwrap();
+        let mut store_bldr = X509StoreBuilder::new().unwrap();
+        store_bldr.add_cert(ca).unwrap();
+        let store = store_bldr.build();
+
+        assert!(context
+            .init(&store, &cert, &chain, |c| {
+                let ok = c.verify_cert()?;
+                assert!(c.current_cert().is_some());
+                Ok(ok)
+            })
+            .unwrap());
+    }
+
+    // The certificate, chain and store passed to `init` have been dropped, so
+    // the context must not refer to them anymore.
+    assert!(context.current_cert().is_none());
+    // BoringSSL reports this as a failed verification, the others as an error.
+    assert!(!context.verify_cert().unwrap_or(false));
+}
+
+#[test]
+fn test_store_ctx_nested_init() {
+    let cert = include_bytes!("../../test/cert.pem");
+    let cert = X509::from_pem(cert).unwrap();
+    let ca = include_bytes!("../../test/root-ca.pem");
+    let ca = X509::from_pem(ca).unwrap();
+    let chain = Stack::new().unwrap();
+    let mut store_bldr = X509StoreBuilder::new().unwrap();
+    store_bldr.add_cert(ca).unwrap();
+    let store = store_bldr.build();
+
+    let mut context = X509StoreContext::new().unwrap();
+    context
+        .init(&store, &cert, &chain, |c| {
+            {
+                let tmp = X509::from_pem(include_bytes!("../../test/cert.pem")).unwrap();
+                let tmp_chain = Stack::new().unwrap();
+                let tmp_store = X509StoreBuilder::new().unwrap().build();
+                c.init(&tmp_store, &tmp, &tmp_chain, |_| Ok(())).unwrap();
+            }
+            // The inner `init` has cleaned up the context.
+            assert!(!c.verify_cert().unwrap_or(false));
+            assert!(c.current_cert().is_none());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn test_verify_fails() {
     let cert = include_bytes!("../../test/cert.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -557,7 +629,6 @@ fn test_verify_fails() {
 }
 
 #[test]
-#[cfg(any(ossl102, boringssl, libressl261, awslc))]
 fn test_verify_fails_with_crl_flag_set_and_no_crl() {
     let cert = include_bytes!("../../test/cert.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -584,7 +655,6 @@ fn test_verify_fails_with_crl_flag_set_and_no_crl() {
 }
 
 #[test]
-#[cfg(any(ossl102, boringssl, libressl261, awslc))]
 fn test_verify_cert_with_purpose() {
     let cert = include_bytes!("../../test/cert.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -611,7 +681,6 @@ fn test_verify_cert_with_purpose() {
 }
 
 #[test]
-#[cfg(any(ossl102, boringssl, libressl261, awslc))]
 fn test_verify_cert_with_wrong_purpose_fails() {
     let cert = include_bytes!("../../test/cert.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -836,7 +905,6 @@ fn test_name_cmp() {
 }
 
 #[test]
-#[cfg(any(boringssl, ossl110, libressl270, awslc))]
 fn test_name_to_owned() {
     let cert = include_bytes!("../../test/cert.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -846,9 +914,12 @@ fn test_name_to_owned() {
 }
 
 #[test]
-#[cfg(any(ossl102, boringssl, libressl261, awslc))]
 fn test_verify_param_set_time_fails_verification() {
-    const TEST_T_2030: time_t = 1893456000;
+    // The certificate fixtures expire at the end of 2037 so that this clock,
+    // which has to fall after their notAfter for the verification to fail,
+    // still fits in a 32-bit time_t. Such a time_t cannot represent any point
+    // after 2038-01-19.
+    const TEST_T_2038: time_t = 2145916800;
 
     let cert = include_bytes!("../../test/cert.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -859,7 +930,7 @@ fn test_verify_param_set_time_fails_verification() {
     let mut store_bldr = X509StoreBuilder::new().unwrap();
     store_bldr.add_cert(ca).unwrap();
     let mut verify_params = X509VerifyParam::new().unwrap();
-    verify_params.set_time(TEST_T_2030);
+    verify_params.set_time(TEST_T_2038);
     store_bldr.set_param(&verify_params).unwrap();
     let store = store_bldr.build();
 
@@ -877,7 +948,6 @@ fn test_verify_param_set_time_fails_verification() {
 }
 
 #[test]
-#[cfg(any(ossl102, boringssl, libressl261, awslc))]
 fn test_verify_param_set_time() {
     const TEST_T_2020: time_t = 1577836800;
 
@@ -901,7 +971,6 @@ fn test_verify_param_set_time() {
 }
 
 #[test]
-#[cfg(any(ossl102, boringssl, libressl261, awslc))]
 fn test_verify_param_set_depth() {
     let cert = include_bytes!("../../test/leaf.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -928,7 +997,6 @@ fn test_verify_param_set_depth() {
 }
 
 #[test]
-#[cfg(any(ossl102, boringssl, libressl261, awslc))]
 #[allow(clippy::bool_to_int_with_if)]
 fn test_verify_param_set_depth_fails_verification() {
     let cert = include_bytes!("../../test/leaf.pem");
@@ -954,7 +1022,7 @@ fn test_verify_param_set_depth_fails_verification() {
     let store = store_bldr.build();
 
     // OpenSSL 1.1.0+ added support for X509_V_ERR_CERT_CHAIN_TOO_LONG, while 1.0.2 simply ignores the intermediate
-    let expected_error = if cfg!(any(ossl110, libressl261)) {
+    let expected_error = if cfg!(any(ossl110, libressl)) {
         "certificate chain too long"
     } else {
         "unable to get local issuer certificate"
@@ -1007,7 +1075,6 @@ fn test_verify_param_auth_level() {
 }
 
 #[test]
-#[cfg(any(ossl102, boringssl, awslc))]
 fn test_set_purpose() {
     let cert = include_bytes!("../../test/leaf.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -1032,7 +1099,6 @@ fn test_set_purpose() {
 }
 
 #[test]
-#[cfg(any(ossl102, boringssl, awslc))]
 fn test_set_purpose_fails_verification() {
     let cert = include_bytes!("../../test/leaf.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -1067,7 +1133,6 @@ fn test_set_purpose_fails_verification() {
 }
 
 #[test]
-#[cfg(any(ossl101, libressl350))]
 fn test_add_name_entry() {
     let cert = include_bytes!("../../test/cert.pem");
     let cert = X509::from_pem(cert).unwrap();
@@ -1155,6 +1220,74 @@ fn other_name_as_subject_alternative_name() {
     }
 }
 
+#[cfg(ossl110)]
+#[test]
+fn dir_name_as_subject_alternative_name() {
+    // Build original name
+    let mut b = X509Name::builder().unwrap();
+    b.append_entry_by_nid(Nid::COMMONNAME, "dir.example")
+        .unwrap();
+    b.append_entry_by_nid(Nid::COUNTRYNAME, "US").unwrap();
+    let name = b.build();
+
+    // Build a separate literal copy for the SAN
+    let mut b2 = X509Name::builder().unwrap();
+    b2.append_entry_by_nid(Nid::COMMONNAME, "dir.example")
+        .unwrap();
+    b2.append_entry_by_nid(Nid::COUNTRYNAME, "US").unwrap();
+    let name_copy = b2.build();
+
+    // Build certificate with the SAN entry
+    let mut builder = X509Builder::new().unwrap();
+    let san = SubjectAlternativeName::new()
+        .dir_name2(name_copy)
+        .build(&builder.x509v3_context(None, None))
+        .unwrap();
+    builder.append_extension(san).unwrap();
+    let cert = builder.build();
+
+    // Original X509Name still intact
+    assert_eq!(
+        name.entries_by_nid(Nid::COMMONNAME)
+            .next()
+            .unwrap()
+            .data()
+            .as_slice(),
+        b"dir.example"
+    );
+    assert_eq!(
+        name.entries_by_nid(Nid::COUNTRYNAME)
+            .next()
+            .unwrap()
+            .data()
+            .as_slice(),
+        b"US"
+    );
+
+    // Extract SAN directoryName
+    let alt_names = cert.subject_alt_names().unwrap();
+    let dirname = alt_names.iter().find_map(|n| n.directory_name()).unwrap();
+
+    assert_eq!(
+        dirname
+            .entries_by_nid(Nid::COMMONNAME)
+            .next()
+            .unwrap()
+            .data()
+            .as_slice(),
+        b"dir.example"
+    );
+    assert_eq!(
+        dirname
+            .entries_by_nid(Nid::COUNTRYNAME)
+            .next()
+            .unwrap()
+            .data()
+            .as_slice(),
+        b"US"
+    );
+}
+
 #[test]
 fn test_dist_point() {
     let cert = include_bytes!("../../test/certv3.pem");
@@ -1195,4 +1328,126 @@ fn test_store_all_certificates() {
     };
 
     assert_eq!(store.all_certificates().len(), 1);
+}
+
+#[test]
+fn test_ocsp_responders_invalid_utf8() {
+    let cert = include_bytes!("../../test/aia_bad_utf8_cert.pem");
+    let cert = X509::from_pem(cert).unwrap();
+    assert!(cert.ocsp_responders().is_err());
+}
+
+#[test]
+fn test_x509_revoked_builder() {
+    let mut builder = X509RevokedBuilder::new().unwrap();
+    let bn = BigNum::from_u32(1024).unwrap();
+    let d = Asn1Time::from_unix(0).unwrap();
+
+    builder
+        .set_serial_number(&bn.to_asn1_integer().unwrap())
+        .unwrap();
+    builder.set_revocation_date(&d).unwrap();
+
+    let revoked = builder.build();
+
+    assert_eq!(revoked.serial_number().to_bn().unwrap(), bn);
+    assert_eq!(
+        revoked.revocation_date().compare(&d).unwrap(),
+        Ordering::Equal
+    )
+}
+
+fn build_ca() -> Result<(PKey<Private>, X509), ErrorStack> {
+    let rsa = Rsa::generate(2048)?;
+    let pkey = PKey::from_rsa(rsa)?;
+
+    let mut name = X509Name::builder()?;
+    name.append_entry_by_nid(Nid::COMMONNAME, "foorbar.com")?;
+    let name = name.build();
+
+    // Build certificate
+    let mut builder = X509::builder()?;
+    builder.set_version(2)?;
+    builder.set_subject_name(&name)?;
+    builder.set_issuer_name(&name)?;
+    builder.set_pubkey(&pkey)?;
+    builder.set_not_before(&*Asn1Time::days_from_now(0)?)?;
+    builder.set_not_after(&*Asn1Time::days_from_now(365)?)?;
+
+    let exts = {
+        let ctx = builder.x509v3_context(None, None);
+        let san = SubjectAlternativeName::new()
+            .dns("foobar.com")
+            .build(&ctx)?;
+        vec![san]
+    };
+
+    for ext in exts {
+        builder.append_extension(ext)?;
+    }
+
+    builder.sign(&pkey, MessageDigest::sha256())?;
+    let ca_cert = builder.build();
+    Ok((pkey, ca_cert))
+}
+
+fn build_crl(
+    key: &PKeyRef<Private>,
+    cert: &X509Ref,
+    extensions: Vec<X509Extension>,
+) -> Result<X509Crl, ErrorStack> {
+    let mut builder = X509RevokedBuilder::new()?;
+    let bn = BigNum::from_u32(1024)?;
+    let d = Asn1Time::from_unix(0)?;
+
+    builder.set_serial_number(&*bn.to_asn1_integer()?)?;
+    builder.set_revocation_date(&d)?;
+    let revoked = builder.build();
+    let revokeds = vec![revoked];
+
+    let mut builder = X509CrlBuilder::new()?;
+
+    builder.set_issuer_name(cert.issuer_name())?;
+    builder.set_last_update(&*Asn1Time::days_from_now(0)?)?;
+    builder.set_next_update(&*Asn1Time::days_from_now(30)?)?;
+
+    for ext in extensions {
+        builder.append_extension(ext)?;
+    }
+    for revoked in revokeds {
+        builder.add_revoked(revoked)?;
+    }
+
+    builder.sign(key, MessageDigest::sha256())?;
+
+    builder.build()
+}
+
+#[test]
+fn test_x509_crl_builder() {
+    let (pkey, ca_cert) = build_ca().unwrap();
+
+    let dummy = X509::builder().unwrap();
+    let ctx = dummy.x509v3_context(Some(ca_cert.as_ref()), None);
+    let aki = AuthorityKeyIdentifier::new()
+        .issuer(true)
+        .build(&ctx)
+        .unwrap();
+    let n = CrlNumber::new(BigNum::from_u32(42).unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+
+    let exts = vec![aki, n];
+    let crl = build_crl(&pkey, &ca_cert, exts).unwrap();
+    assert!(crl.verify(&pkey).unwrap());
+
+    assert_eq!(crl.get_revoked().unwrap().len(), 1);
+
+    let (critical, n) = crl
+        .extension::<CrlNumber>()
+        .unwrap()
+        .expect("Crl Number extension should be present");
+    assert!(!critical, "Crl Number extension is not critical");
+    assert_eq!(n.to_bn().unwrap().to_string(), "42");
 }
