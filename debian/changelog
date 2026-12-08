@@ -1,6 +1,7 @@
 rust-openssl (0.10.82-1+deb14u0+pexip25u1) pexip-trixie; urgency=medium
 
   * New upstream release
+  * Require newer rust-openssl-sys
 
  -- Huw Jones <huw@pexip.com>  Mon, 07 Dec 2026 12:17:09 +0000
 

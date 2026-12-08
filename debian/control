@@ -10,7 +10,7 @@ Build-Depends-Arch: cargo:native <!nocheck>,
  librust-foreign-types-0.3+default-dev (>= 0.3.1) <!nocheck>,
  librust-libc-0.2+default-dev <!nocheck>,
  librust-openssl-macros-0.1+default-dev (>= 0.1.1) <!nocheck>,
- librust-openssl-sys-0.9+default-dev (>= 0.9.118) <!nocheck>
+ librust-openssl-sys-0.9+default-dev (>= 0.9.118-1+deb14u0+pexip25u2) <!nocheck>
 Maintainer: Pexip AS <packaging@pexip.com>
 XSBC-Pexip-Original-Maintainer: Debian Rust Maintainers <pkg-rust-maintainers@alioth-lists.debian.net>
 XSBC-Pexip-Original-Uploaders:
